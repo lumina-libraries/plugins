@@ -1,12 +1,7 @@
-import { MaterialLoader, MeshStandardMaterial, TextureLoader } from 'three';
-import type { IPluginAPI } from "@lumina-engine/types";
-import { CustomStoreObject } from "@lumina-engine/store-objects";
-import type { StoreFolderAdapter } from '@lumina-engine/store-folders';
+import type { Manifest, TrustedEditorContext } from "@lumina/editor";
+import { MaterialLoader, MeshStandardMaterial, TextureLoader } from "three";
 
-
-declare const api: IPluginAPI;
-
-const loader = new TextureLoader();
+export const manifest: Manifest = { id: "prototype-textures", version: "1.0.0", kind: "trusted", contributes: {}, activationEvents: ["onStartup"] };
 
 const BASE_URL = `https://cdn.jsdelivr.net/gh/lumina-libraries/plugins/prototype-textures`;
 
@@ -57,98 +52,23 @@ const LOADING_MESSAGE = `
 </div>
 `
 
-class ImportCustomStoreObjectAction extends CustomStoreObject {
-
-     constructor() {
-
-          super();
-
-          this.name = 'Import Prototype Materials';
-
-          this.icon = [`${BASE_URL}/assets/button.png`, "#ff8c00"];
-     }
-
-     override async onDoubleClick() {
-
-          const dialog = api.showDialog(
-               'Prototype textures',
-               'Loading...',
-               [{
-                    type: "markdown",
-                    value: LOADING_MESSAGE,
-                    label: 'Confirmation'
-               }],
-               { maxWidth: "50%", confirmText: 'Continue' }
-          );
-
-          await create();
-
-          dialog.close();
-
-          // @ts-ignore
-          folder.remove(action)
-
-     }
-
+export function activate(ctx: TrustedEditorContext): void {
+  const loader = new TextureLoader();
+  ctx.library.folder(FOLDER_ID, "Prefab Materials", 2);
+  let created = false;
+  const action = ctx.library.action(FOLDER_ID, "Import Prototype Materials", BASE_URL + "/assets/button.png", async () => {
+    const dialog = ctx.dialogs.markdown("Prototype textures", LOADING_MESSAGE);
+    try {
+      if (created) await ctx.dialogs.markdown("Prototype textures", ALREADY_CREATED_MESSAGE).closed;
+      await Promise.all(TEXTURES.map(async ({ name, src }) => {
+        const texture = await loader.loadAsync(src);
+        const material = MaterialLoader.createMaterialFromType("TriplanarMaterial") as MeshStandardMaterial;
+        material.map = texture;
+        material.name = texture.name = name;
+        ctx.library.addMaterial(FOLDER_ID, material, texture);
+      }));
+      created = true;
+      action.dispose();
+    } finally { dialog.close(); }
+  });
 }
-
-const action = new ImportCustomStoreObjectAction()
-
-const folder = createStoreFolder('Prefab Materials', FOLDER_ID, 2);
-
-let created: boolean = false;
-
-/** Create a store folder with common settings */
-function createStoreFolder(name: string, id: string, priority: number, open: boolean = true): StoreFolderAdapter {
-     if (api.hasFolder(id)) return api.getFolder(id);
-     const folder = api.createFolder(name, id);
-     folder.deletable = false;
-     folder.priority = priority;
-     folder.open = open;
-     return folder;
-}
-
-async function createMaterial(name: string, url: string) {
-
-     const store = api.getStore();
-
-     const texture = await loader.loadAsync(url)
-
-     const material = MaterialLoader.createMaterialFromType("TriplanarMaterial") as MeshStandardMaterial;
-
-     material.map = texture;
-
-     material.name = name = texture.name = name;
-
-     folder.add(material);
-
-     store.add(texture);
-     store.add(material);
-
-     return material;
-}
-
-async function create() {
-
-     if (created) await api.showDialog('', '', [
-          {
-               type: "markdown",
-               value: ALREADY_CREATED_MESSAGE,
-               label: 'Confirmation'
-          },
-     ], { maxWidth: "50%", confirmText: 'Continue' }).promise;
-
-     const promises = TEXTURES.map(({ name, src }) => createMaterial(name, src));
-
-     await Promise.all(promises);
-
-     created = true;
-}
-
-
-
-void async function init() {
-
-     api.addCustomStoreObject(action, folder.id);
-
-}();

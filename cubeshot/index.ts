@@ -1,10 +1,4 @@
-import { EDITOR_EVENTS } from "@lumina-engine/events";
-import type StoreAdapter from "@lumina-engine/store";
-import type { ArrayCommand, Command } from "@lumina-engine/commands";
-import type { IPluginAPI } from "@lumina-engine/types";
-import { CustomObject3D } from "@lumina-engine/objects";
-import { CustomStoreObject } from "@lumina-engine/store-objects";
-
+import { SceneObject as CustomObject3D, AssetEntry as CustomStoreObject, type AppliedCommand, type SceneDocument, type Manifest, type TrustedEditorContext, type InspectorValue } from "@lumina/editor";
 import {
      type MeshStandardMaterialParameters,
      Vector3,
@@ -35,7 +29,11 @@ import {
      Euler,
 } from "three";
 
-declare const api: IPluginAPI;
+export const manifest: Manifest = {
+  id:"cubeshot",version:"1.0.0",kind:"trusted",activationEvents:["onStartup"],
+  contributes:{objectTypes:["Cube","Plane","Ladder","Spawn Point","Death Zone","Prefab"].map(title=>({id:title,title})),importers:[{id:"cubeshot",title:"Cubeshot Map"}],exporters:[{id:"cubeshot",title:"Cubeshot Map"}]}
+};
+export async function activate(ctx: TrustedEditorContext): Promise<void> {
 
 type OBBArray = [
      cx: number, cy: number, cz: number,
@@ -62,19 +60,9 @@ interface MapObject {
 
 
 interface CubeshotCSMData {
-     cascades: number;
-     maxFar: number;
-     mode: string;
-     shadowMapSize: number;
-     shadowBias: number;
-     shadowNormalBias: number;
-     fade: boolean;
      lightDirection: [number, number, number];
      lightIntensity: number;
      lightColor: number;
-     lightNear: number;
-     lightFar: number;
-     lightMargin: number;
 }
 
 interface CubeshotMapData {
@@ -233,12 +221,12 @@ function loadTexture(url: string, onLoad?: (texture: Texture) => void): Texture 
 }
 
 /** Check if store is ready and not in headless mode */
-function isStoreReady(obj: { store?: StoreAdapter; headless?: boolean }): obj is { store: StoreAdapter; headless: false } {
+function isStoreReady(obj: { store?: SceneDocument; headless?: boolean }): obj is { store: SceneDocument; headless: false } {
      return !!obj.store && !obj.headless;
 }
 
 /** Initialize helper manager scene if available */
-function initHelperScene(store?: StoreAdapter): void {
+function initHelperScene(store?: SceneDocument): void {
      if (store?.scene) helperManager.setScene(store.scene);
 }
 
@@ -256,8 +244,8 @@ const DEFAULT_THUMBNAIL_OPTIONS = {
 
 /** Create a store folder with common settings */
 function createStoreFolder(name: string, id: string, priority: number, open: boolean = true): void {
-     if (api.hasFolder(id)) return;
-     const folder = api.createFolder(name, id);
+     if (ctx.library.hasFolder(id)) return;
+     const folder = ctx.library.createFolder(name, id);
      folder.deletable = false;
      folder.priority = priority;
      folder.open = open;
@@ -292,9 +280,9 @@ interface CustomAssetManifest {
 }
 
 class CustomAssetStorage {
-     private directory: any = null;
-     private texturesDir: any = null;
-     private modelsDir: any = null;
+     private directory: object | null = null;
+     private texturesDir: object | null = null;
+     private modelsDir: object | null = null;
      private initialized = false;
      private manifest: CustomAssetManifest = { textures: [], models: [] };
 
@@ -302,7 +290,7 @@ class CustomAssetStorage {
 
           try {
 
-               await api.showDialog(
+               await ctx.workbench.form(
                     'Select Custom Assets Folder',
                     'Choose a folder to store your custom textures and models',
                     [{
@@ -314,7 +302,7 @@ class CustomAssetStorage {
                ).promise;
 
                // Request directory access using the plugin API
-               this.directory = await api.openDirectory(CUSTOM_ASSETS_DIR_ID, {
+               this.directory = await ctx.files.open(CUSTOM_ASSETS_DIR_ID, {
                     title: 'Select Custom Assets Folder',
                     message: 'Choose a folder to store your custom textures and models'
                });
@@ -325,8 +313,8 @@ class CustomAssetStorage {
                }
 
                // Get or create subdirectories
-               this.texturesDir = await api.getDirectory(this.directory, CUSTOM_TEXTURES_SUBDIR, true);
-               this.modelsDir = await api.getDirectory(this.directory, CUSTOM_MODELS_SUBDIR, true);
+               this.texturesDir = await ctx.files.directory(this.directory, CUSTOM_TEXTURES_SUBDIR, true);
+               this.modelsDir = await ctx.files.directory(this.directory, CUSTOM_MODELS_SUBDIR, true);
 
                // Load manifest
                await this.loadManifest();
@@ -344,8 +332,9 @@ class CustomAssetStorage {
      }
 
      private async loadManifest(): Promise<void> {
+          if (!this.directory) return;
           try {
-               const manifestFile = await api.getFile(this.directory, MANIFEST_FILE, false);
+               const manifestFile = await ctx.files.file(this.directory, MANIFEST_FILE, false);
                if (manifestFile) {
                     const text = await manifestFile.text();
                     if (text) this.manifest = JSON.parse(text);
@@ -357,8 +346,9 @@ class CustomAssetStorage {
      }
 
      private async saveManifest(): Promise<void> {
+          if (!this.directory) return;
           try {
-               const manifestFile = await api.getFile(this.directory, MANIFEST_FILE, true);
+               const manifestFile = await ctx.files.file(this.directory, MANIFEST_FILE, true);
                if (manifestFile) await manifestFile.writeJson(this.manifest);
           } catch (error) {
                console.error('[Cubeshot] Failed to save manifest:', error);
@@ -370,7 +360,7 @@ class CustomAssetStorage {
 
           try {
                const fileName = `${id}.png`;
-               const file = await api.getFile(this.texturesDir, fileName, true);
+               const file = await ctx.files.file(this.texturesDir, fileName, true);
 
                if (file) await file.write(blob, "raw");
 
@@ -396,7 +386,7 @@ class CustomAssetStorage {
 
           try {
                const modelFileName = `${id}.obj`;
-               const modelFile = await api.getFile(this.modelsDir, modelFileName, true);
+               const modelFile = await ctx.files.file(this.modelsDir, modelFileName, true);
 
                if (modelFile) await modelFile.write(modelBlob, "raw");
 
@@ -405,7 +395,7 @@ class CustomAssetStorage {
 
                if (textureBlob) {
                     textureFileName = `${id}_texture.png`;
-                    const textureFile = await api.getFile(this.modelsDir, textureFileName, true);
+                    const textureFile = await ctx.files.file(this.modelsDir, textureFileName, true);
 
                     if (textureFile) await textureFile.write(textureBlob, "raw");
 
@@ -432,12 +422,12 @@ class CustomAssetStorage {
      }
 
      async loadAllAssets(): Promise<void> {
-          if (!this.initialized) return;
+          if (!this.initialized || !this.texturesDir || !this.modelsDir) return;
 
           // Load textures
           for (const textureInfo of this.manifest.textures) {
                try {
-                    const file = await api.getFile(this.texturesDir, textureInfo.fileName, false);
+                    const file = await ctx.files.file(this.texturesDir, textureInfo.fileName, false);
                     if (file) {
                          const blob = await file.read("raw");
                          const blobUrl = URL.createObjectURL(blob);
@@ -462,14 +452,14 @@ class CustomAssetStorage {
           // Load models
           for (const modelInfo of this.manifest.models) {
                try {
-                    const modelFile = await api.getFile(this.modelsDir, modelInfo.modelFileName, false);
+                    const modelFile = await ctx.files.file(this.modelsDir, modelInfo.modelFileName, false);
                     if (modelFile) {
                          const modelBlob = await modelFile.read("raw");
                          const modelBlobUrl = URL.createObjectURL(modelBlob);
 
                          let textureBlobUrl: string | undefined;
                          if (modelInfo.textureFileName) {
-                              const textureFile = await api.getFile(this.modelsDir, modelInfo.textureFileName, false);
+                              const textureFile = await ctx.files.file(this.modelsDir, modelInfo.textureFileName, false);
                               if (textureFile) {
                                    const textureBlob = await textureFile.read("raw");
                                    textureBlobUrl = URL.createObjectURL(textureBlob);
@@ -512,7 +502,7 @@ class CustomAssetStorage {
                const textureInfo = this.manifest.textures.find(t => t.id === id);
                if (!textureInfo) return false;
 
-               await api.removeEntry(this.texturesDir, textureInfo.fileName);
+               await ctx.files.remove(this.texturesDir, textureInfo.fileName);
 
                // Update manifest
                this.manifest.textures = this.manifest.textures.filter(t => t.id !== id);
@@ -549,9 +539,9 @@ class CustomAssetStorage {
                const modelInfo = this.manifest.models.find(m => m.id === id);
                if (!modelInfo) return false;
 
-               await api.removeEntry(this.modelsDir, modelInfo.modelFileName);
+               await ctx.files.remove(this.modelsDir, modelInfo.modelFileName);
                if (modelInfo.textureFileName) {
-                    await api.removeEntry(this.modelsDir, modelInfo.textureFileName);
+                    await ctx.files.remove(this.modelsDir, modelInfo.textureFileName);
                }
 
                // Update manifest
@@ -815,7 +805,7 @@ class TextureManager {
 const textureManager = new TextureManager();
 
 
-export class CubeTextureGroup {
+class CubeTextureGroup {
      public mesh: InstancedMesh;
 
      private cubes: Set<CSCubeObject> = new Set();
@@ -965,11 +955,11 @@ export class CubeTextureGroup {
           if (index === undefined) return;
 
           cube.updateWorldMatrix(true, false);
-          cube.matrixWorld.decompose(_position, _quaternion as any, _scale); // Cast for placeholder types
+          cube.matrixWorld.decompose(_position, _quaternion, _scale); // Cast for placeholder types
 
           _position.y += cube.scale.y / 2;
 
-          _matrix.makeRotationFromQuaternion(_quaternion as any);
+          _matrix.makeRotationFromQuaternion(_quaternion);
 
           if (!cube.visible) {
                _matrix.scale(new Vector3(0.0001, 0.0001, 0.0001));
@@ -1372,7 +1362,7 @@ abstract class ICSObject extends CustomObject3D {
      }
 
      /** Common initialization logic for all CS objects. Returns false if headless. */
-     protected initBase(store?: StoreAdapter): boolean {
+     protected initBase(store?: SceneDocument): boolean {
           this.store = store || this.store;
           if (this.headless) return false;
           initHelperScene(store);
@@ -1452,15 +1442,15 @@ class CSCubeObject extends ICSObject {
      }
      public darken: number = 0;
 
-     private widthOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private heightOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private depthOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private colorOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     public textureOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private darkenOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private collisionOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private castShadowOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private receiveShadowOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
+     private widthOption: InspectorValue<number | boolean> | undefined = undefined;
+     private heightOption: InspectorValue<number | boolean> | undefined = undefined;
+     private depthOption: InspectorValue<number | boolean> | undefined = undefined;
+     private colorOption: InspectorValue<number | boolean> | undefined = undefined;
+     public textureOption: InspectorValue<number | boolean> | undefined = undefined;
+     private darkenOption: InspectorValue<number | boolean> | undefined = undefined;
+     private collisionOption: InspectorValue<number | boolean> | undefined = undefined;
+     private castShadowOption: InspectorValue<number | boolean> | undefined = undefined;
+     private receiveShadowOption: InspectorValue<number | boolean> | undefined = undefined;
 
      private lastMatrix = new Matrix4();
      private lastColor: number = -1;
@@ -1490,31 +1480,31 @@ class CSCubeObject extends ICSObject {
           const component = this.createComponent('Cube', 'uil uil-cube');
 
           this.widthOption = component?.createComponentOption('Width', this.scale.x, 'number', { min: 0.01, max: 1000, step: 0.1 })
-               ?.then(c => { this.scale.x = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.x = c.value }) as InspectorValue<number | boolean>;
 
           this.heightOption = component?.createComponentOption('Height', this.scale.y, 'number', { min: 0.01, max: 1000, step: 0.1 })
-               ?.then(c => { this.scale.y = c.value }) as ReturnType<this["createComponentOption"]>
+               ?.then(c => { this.scale.y = c.value }) as InspectorValue<number | boolean>
 
           this.depthOption = component?.createComponentOption('Depth', this.scale.z, 'number', { min: 0.01, max: 1000, step: 0.1 })
-               ?.then(c => { this.scale.z = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.z = c.value }) as InspectorValue<number | boolean>;
 
           this.colorOption = component?.createComponentOption('Color', this.color, 'color')
-               ?.then(c => { this.color = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.color = c.value }) as InspectorValue<number | boolean>;
 
           this.textureOption = component?.createComponentOption('Texture', TEXTURE_IDS.indexOf(this.texture), 'select', { options: TEXTURE_IDS })
-               ?.then(c => { this.texture = TEXTURE_IDS[c.value] ?? this.texture; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.texture = TEXTURE_IDS[c.value] ?? this.texture; }) as InspectorValue<number | boolean>;
 
           this.darkenOption = component?.createComponentOption('Darken', this.darken, 'number', { min: 0, max: 1, step: 0.05 })
-               ?.then(c => { this.darken = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.darken = c.value }) as InspectorValue<number | boolean>;
 
           this.collisionOption = component?.createComponentOption('Collision', this.collision, 'boolean')
-               ?.then(c => { this.collision = !!c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.collision = !!c.value }) as InspectorValue<number | boolean>;
 
           // this.castShadowOption = component?.createComponentOption('Cast Shadow', this.castShadow, 'boolean')
-          //      ?.then(c => { this.castShadow = !!c.value; }) as ReturnType<this["createComponentOption"]>;
+          //      ?.then(c => { this.castShadow = !!c.value; }) as InspectorValue<number | boolean>;
 
           // this.receiveShadowOption = component?.createComponentOption('Receive Shadow', this.receiveShadow, 'boolean')
-          //      ?.then(c => { this.receiveShadow = !!c.value; }) as ReturnType<this["createComponentOption"]>;
+          //      ?.then(c => { this.receiveShadow = !!c.value; }) as InspectorValue<number | boolean>;
      }
 
      private updateComponents() {
@@ -1546,7 +1536,7 @@ class CSCubeObject extends ICSObject {
           if (updateComponents) this.updateComponents();
      }
 
-     override init(store?: StoreAdapter): void {
+     override init(store?: SceneDocument): void {
           if (!this.initBase(store)) return;
 
           this.createComponents();
@@ -1673,13 +1663,13 @@ class CSPlaneObject extends ICSObject {
      private texture: string = 'DEFAULT';
      private noise: number = 1; // Added noise property
 
-     private widthOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private heightOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private colorOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private textureOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private noiseOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private collisionOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private receiveShadowOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
+     private widthOption: InspectorValue<number | boolean> | undefined = undefined;
+     private heightOption: InspectorValue<number | boolean> | undefined = undefined;
+     private colorOption: InspectorValue<number | boolean> | undefined = undefined;
+     private textureOption: InspectorValue<number | boolean> | undefined = undefined;
+     private noiseOption: InspectorValue<number | boolean> | undefined = undefined;
+     private collisionOption: InspectorValue<number | boolean> | undefined = undefined;
+     private receiveShadowOption: InspectorValue<number | boolean> | undefined = undefined;
 
      private lastNoise: number | undefined = undefined;
      private lastScaleX: number | undefined = undefined;
@@ -1706,25 +1696,25 @@ class CSPlaneObject extends ICSObject {
           const component = this.createComponent('Plane', 'uil uil-square');
 
           this.widthOption = component?.createComponentOption('Width', this.scale.x, 'number', { min: 0.1, max: 1000, step: 0.5 })
-               ?.then(c => { this.scale.x = c.value ?? this.scale.x; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.x = c.value ?? this.scale.x; }) as InspectorValue<number | boolean>;
 
           this.heightOption = component?.createComponentOption('Height', this.scale.z, 'number', { min: 0.1, max: 1000, step: 0.5 })
-               ?.then(c => { this.scale.z = c.value ?? this.scale.z; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.z = c.value ?? this.scale.z; }) as InspectorValue<number | boolean>;
 
           this.colorOption = component?.createComponentOption('Color', this.color, 'color')
-               ?.then(c => { this.color = c.value ?? this.color; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.color = c.value ?? this.color; }) as InspectorValue<number | boolean>;
 
           this.textureOption = component?.createComponentOption('Texture', TEXTURE_IDS.indexOf(this.texture), 'select', { options: TEXTURE_IDS })
-               ?.then(c => { this.texture = TEXTURE_IDS[c.value] ?? this.texture; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.texture = TEXTURE_IDS[c.value] ?? this.texture; }) as InspectorValue<number | boolean>;
 
           this.noiseOption = component?.createComponentOption('Noise', this.noise, 'number', { min: 0, max: 20, step: 0.5 })
-               ?.then(c => { this.noise = c.value ?? this.noise; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.noise = c.value ?? this.noise; }) as InspectorValue<number | boolean>;
 
           this.collisionOption = component?.createComponentOption('Collision', this.collision, 'boolean')
-               ?.then(c => { this.collision = !!c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.collision = !!c.value }) as InspectorValue<number | boolean>;
 
           this.receiveShadowOption = component?.createComponentOption('Receive Shadow', this.receiveShadow, 'boolean')
-               ?.then(c => { this.receiveShadow = !!c.value; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.receiveShadow = !!c.value; }) as InspectorValue<number | boolean>;
      }
 
      private updateComponents() {
@@ -1888,7 +1878,7 @@ class CSPlaneObject extends ICSObject {
           this.rebuild();
      }
 
-     override init(store?: StoreAdapter): void {
+     override init(store?: SceneDocument): void {
           if (!this.initBase(store)) return;
 
           this.createComponents();
@@ -2025,9 +2015,9 @@ class CSLadderObject extends ICSObject {
      private group?: Group;
      private direction: number = 0;
 
-     private heightOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private directionOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private collisionOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
+     private heightOption: InspectorValue<number | boolean> | undefined = undefined;
+     private directionOption: InspectorValue<number | boolean> | undefined = undefined;
+     private collisionOption: InspectorValue<number | boolean> | undefined = undefined;
 
      constructor() {
           super();
@@ -2040,13 +2030,13 @@ class CSLadderObject extends ICSObject {
           const comp = this.createComponent('Ladder', 'uil uil-apps');
 
           this.heightOption = comp?.createComponentOption('Height', this.scale.y, 'number', { min: STEP_HEIGHT, max: 100, step: STEP_HEIGHT })
-               ?.then(c => { this.scale.y = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.y = c.value }) as InspectorValue<number | boolean>;
 
           this.directionOption = comp?.createComponentOption('Direction', this.direction, 'number', { min: 0, max: 3, step: 1 })
-               ?.then(c => { this.direction = c.value ?? this.direction; }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.direction = c.value ?? this.direction; }) as InspectorValue<number | boolean>;
 
           this.collisionOption = comp?.createComponentOption('Collision', this.collision, 'boolean')
-               ?.then(c => { this.collision = !!c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.collision = !!c.value }) as InspectorValue<number | boolean>;
      }
 
      private updateComponents() {
@@ -2145,7 +2135,7 @@ class CSLadderObject extends ICSObject {
           this.updateComponents();
      }
 
-     override init(store?: StoreAdapter): void {
+     override init(store?: SceneDocument): void {
           if (!this.initBase(store)) return;
 
           this.createComponents();
@@ -2264,7 +2254,7 @@ class CSSpawnPointObject extends ICSObject {
           this.createComponent('Spawn Point', 'uil uil-user-location');
      }
 
-     override init(store?: StoreAdapter) {
+     override init(store?: SceneDocument) {
           if (!this.initBase(store)) return;
 
           this.createComponents();
@@ -2312,9 +2302,9 @@ class CSDeathZoneObject extends ICSObject {
      override type = CSDeathZoneObject.type;
      private helper?: Mesh;
 
-     private widthOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private heightOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     private depthOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
+     private widthOption: InspectorValue<number | boolean> | undefined = undefined;
+     private heightOption: InspectorValue<number | boolean> | undefined = undefined;
+     private depthOption: InspectorValue<number | boolean> | undefined = undefined;
 
      constructor() {
           super();
@@ -2327,13 +2317,13 @@ class CSDeathZoneObject extends ICSObject {
           const comp = this.createComponent('Death Zone', 'uil uil-exclamation-triangle');
 
           this.widthOption = comp?.createComponentOption('Width', this.scale.x, 'number', { min: 1, max: 100, step: 1 })
-               ?.then(c => { this.scale.x = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.x = c.value }) as InspectorValue<number | boolean>;
 
           this.heightOption = comp?.createComponentOption('Height', this.scale.y, 'number', { min: 1, max: 100, step: 1 })
-               ?.then(c => { this.scale.y = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.y = c.value }) as InspectorValue<number | boolean>;
 
           this.depthOption = comp?.createComponentOption('Depth', this.scale.z, 'number', { min: 1, max: 100, step: 1 })
-               ?.then(c => { this.scale.z = c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.scale.z = c.value }) as InspectorValue<number | boolean>;
      }
 
      private updateComponents() {
@@ -2358,7 +2348,7 @@ class CSDeathZoneObject extends ICSObject {
           this.rebuild();
      }
 
-     override init(store?: StoreAdapter) {
+     override init(store?: SceneDocument) {
           if (!this.initBase(store)) return;
 
           this.createComponents();
@@ -2397,7 +2387,7 @@ class CSDeathZoneObject extends ICSObject {
 
 }
 
-export class MeshInstanceGroup {
+class MeshInstanceGroup {
      public mesh: InstancedMesh | undefined;
 
      public objects: Set<CSMeshObject> = new Set();
@@ -2425,13 +2415,13 @@ export class MeshInstanceGroup {
                const blob = await MODEL_BLOBS[this.model];
                if (!blob) throw new Error(`Failed to load model ${this.model}`);
 
-               const object = await api.import("obj", blob);
+               const object = await ctx.objects.importModel("obj", blob);
 
                if (!object) throw new Error(`Failed to load model ${this.model}`);
 
                let mesh: Mesh | undefined;
-               object.traverse((c: any) => {
-                    if (c.isMesh && !mesh) mesh = c;
+               object.traverse((c) => {
+                    if (c instanceof Mesh && !mesh) mesh = c;
                });
 
                if (mesh) {
@@ -2615,15 +2605,15 @@ class MeshInstanceManager {
 
 const meshManager = new MeshInstanceManager();
 
-export class CSMeshObject extends ICSObject {
+class CSMeshObject extends ICSObject {
      static override type: string = 'CubeShotMesh';
      static override icon: [string, string] = ['uil uil-cube', '#607D8B'];
 
      override icon = CSMeshObject.icon;
      override type = CSMeshObject.type;
 
-     public modelOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
-     public collisionOption: ReturnType<this["createComponentOption"]> | undefined = undefined;
+     public modelOption: InspectorValue<number | boolean> | undefined = undefined;
+     public collisionOption: InspectorValue<number | boolean> | undefined = undefined;
 
      private lastMatrix = new Matrix4();
      private lastVisible: boolean = true;
@@ -2642,10 +2632,10 @@ export class CSMeshObject extends ICSObject {
                ?.then(c => {
                     this.model = MODELS[c.value] ?? this.model;
                     meshManager.update(this);
-               }) as ReturnType<this["createComponentOption"]>;
+               }) as InspectorValue<number | boolean>;
 
           this.collisionOption = component?.createComponentOption('Collision', this.collision, 'boolean')
-               ?.then(c => { this.collision = !!c.value }) as ReturnType<this["createComponentOption"]>;
+               ?.then(c => { this.collision = !!c.value }) as InspectorValue<number | boolean>;
 
      }
 
@@ -2677,7 +2667,7 @@ export class CSMeshObject extends ICSObject {
           setOBBFromCenterQuatSize(this.obb, this.bound, _position, _quaternion, _scale2);
      }
 
-     override init(store?: StoreAdapter): void {
+     override init(store?: SceneDocument): void {
           if (!this.initBase(store)) return;
 
           if (store?.scene) meshManager.setScene(store.scene);
@@ -2764,12 +2754,12 @@ export class CSMeshObject extends ICSObject {
      }
 }
 
-await api.registerCustomObject('Cube', CSCubeObject);
-await api.registerCustomObject('Plane', CSPlaneObject);
-await api.registerCustomObject('Ladder', CSLadderObject);
-await api.registerCustomObject('Spawn Point', CSSpawnPointObject);
-await api.registerCustomObject('Death Zone', CSDeathZoneObject);
-await api.registerCustomObject('Prefab', CSMeshObject);
+await ctx.objects.register('Cube', CSCubeObject);
+await ctx.objects.register('Plane', CSPlaneObject);
+await ctx.objects.register('Ladder', CSLadderObject);
+await ctx.objects.register('Spawn Point', CSSpawnPointObject);
+await ctx.objects.register('Death Zone', CSDeathZoneObject);
+await ctx.objects.register('Prefab', CSMeshObject);
 
 
 class CSObjectTypeStoreEntry extends CustomStoreObject {
@@ -2784,7 +2774,7 @@ class CSObjectTypeStoreEntry extends CustomStoreObject {
      constructor(
           objectName: string,
           objectIcon: [string, string],
-          ObjectClass: any
+          ObjectClass: CSObjectTypeStoreEntry["instance"]
      ) {
           super();
           this.name = objectName;
@@ -2798,7 +2788,7 @@ class CSObjectTypeStoreEntry extends CustomStoreObject {
      override onDoubleClick(event?: MouseEvent): void {
           super.onDoubleClick(event);
 
-          const store = api.getStore();
+          const store = ctx.objects.document();
           const object = new this.instance();
           object.headless = false;
 
@@ -2807,7 +2797,7 @@ class CSObjectTypeStoreEntry extends CustomStoreObject {
 
           object.init(store);
 
-          api.object("add", object);
+          ctx.objects.add(object);
 
      }
 }
@@ -2832,12 +2822,12 @@ class CSCustomTextureStoreEntry extends CustomStoreObject {
      override onDoubleClick(event?: MouseEvent): void {
           super.onDoubleClick(event);
 
-          const store = api.getStore();
+          const store = ctx.objects.document();
           const object = new CSCubeObject();
           object.headless = false;
           object.texture = this.textureId;
           object.init(store);
-          api.object("add", object, true); // toCursor = true
+          ctx.objects.add(object, true); // toCursor = true
      }
 
      override dispose(): void {
@@ -2848,11 +2838,11 @@ class CSCustomTextureStoreEntry extends CustomStoreObject {
      private async removeTexture(): Promise<void> {
           const success = await customAssetStorage.removeTexture(this.textureId);
           if (success) {
-               api.showNotification(`Removed custom texture: ${this.name}`, 'success');
+               ctx.workbench.notify(`Removed custom texture: ${this.name}`, 'success');
                // Trigger refresh of the folder
                this.dispatchEvent({ type: 'update' });
           } else {
-               api.showNotification(`Failed to remove texture: ${this.name}`, 'error');
+               ctx.workbench.notify(`Failed to remove texture: ${this.name}`, 'error');
           }
      }
 }
@@ -2876,11 +2866,11 @@ class CSCustomModelStoreEntry extends CustomStoreObject {
      override onDoubleClick(event?: MouseEvent): void {
           super.onDoubleClick(event);
 
-          const store = api.getStore();
+          const store = ctx.objects.document();
           const object = new CSMeshObject(this.modelId);
           object.headless = false;
           object.init(store);
-          api.object("add", object, true); // toCursor = true
+          ctx.objects.add(object, true); // toCursor = true
      }
 
      override dispose(): void {
@@ -2891,10 +2881,10 @@ class CSCustomModelStoreEntry extends CustomStoreObject {
      private async removeModel(): Promise<void> {
           const success = await customAssetStorage.removeModel(this.modelId);
           if (success) {
-               api.showNotification(`Removed custom model: ${this.name}`, 'success');
+               ctx.workbench.notify(`Removed custom model: ${this.name}`, 'success');
                this.dispatchEvent({ type: 'update' });
           } else {
-               api.showNotification(`Failed to remove model: ${this.name}`, 'error');
+               ctx.workbench.notify(`Failed to remove model: ${this.name}`, 'error');
           }
      }
 }
@@ -2923,13 +2913,13 @@ class CSAddCustomTextureStoreEntry extends CustomStoreObject {
                if (!await customAssetStorage.isInitialized()) {
                     const initialized = await customAssetStorage.initialize();
                     if (!initialized) {
-                         api.showNotification('Please select a folder to store custom assets', 'warning');
+                         ctx.workbench.notify('Please select a folder to store custom assets', 'warning');
                          return;
                     }
                }
 
                // Request image file
-               const file = await api.requestReadFile({
+               const file = await ctx.files.pick({
                     extensions: ['.png', '.jpg', '.jpeg', '.webp'],
                     mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
                     multiple: false
@@ -2938,7 +2928,7 @@ class CSAddCustomTextureStoreEntry extends CustomStoreObject {
                if (!file) return;
 
                // Ask for texture ID/name
-               const result = await api.showDialog('Add Custom Texture', 'Enter a name for this texture:', [
+               const result = await ctx.workbench.form('Add Custom Texture', 'Enter a name for this texture:', [
                     {
                          type: 'text',
                          label: 'Texture Name',
@@ -2949,15 +2939,15 @@ class CSAddCustomTextureStoreEntry extends CustomStoreObject {
 
                if (!result || !result[0]) return;
 
-               const textureName = (result[0] as any).value?.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+               const textureName = String(result[0].value ?? "").toUpperCase().replace(/[^A-Z0-9_]/g, '_');
                if (!textureName) {
-                    api.showNotification('Invalid texture name', 'error');
+                    ctx.workbench.notify('Invalid texture name', 'error');
                     return;
                }
 
                // Check for duplicate IDs
                if (TEXTURE_IDS.includes(textureName)) {
-                    api.showNotification(`Texture "${textureName}" already exists`, 'error');
+                    ctx.workbench.notify(`Texture "${textureName}" already exists`, 'error');
                     return;
                }
 
@@ -2967,7 +2957,7 @@ class CSAddCustomTextureStoreEntry extends CustomStoreObject {
                // Save to storage
                const blobUrl = await customAssetStorage.saveTexture(textureName, textureName, blob);
                if (!blobUrl) {
-                    api.showNotification('Failed to save texture', 'error');
+                    ctx.workbench.notify('Failed to save texture', 'error');
                     return;
                }
 
@@ -2978,12 +2968,12 @@ class CSAddCustomTextureStoreEntry extends CustomStoreObject {
 
                // Create store entry
                const storeEntry = new CSCustomTextureStoreEntry(textureName, textureName, blobUrl);
-               api.addCustomStoreObject(storeEntry, CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID);
+               ctx.library.entry(storeEntry, CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID);
 
                // Also add a cube entry with this texture
                const cubeStoreEntry = new CSObjectTypeStoreEntry(
                     capitalize(textureName),
-                    [toDataURL(generateCubeSVG({
+                    [toDataURL(await generateCubeSVG({
                          rotX: 35,
                          rotY: 45,
                          gap: 0,
@@ -2993,13 +2983,13 @@ class CSAddCustomTextureStoreEntry extends CustomStoreObject {
                     CSCubeObject
                );
                cubeStoreEntry.customTextureId = textureName;
-               api.addCustomStoreObject(cubeStoreEntry, CUBESHOT_CUBE_FOLDER_ID);
+               ctx.library.entry(cubeStoreEntry, CUBESHOT_CUBE_FOLDER_ID);
 
-               api.showNotification(`Added custom texture: ${textureName}`, 'success');
+               ctx.workbench.notify(`Added custom texture: ${textureName}`, 'success');
 
           } catch (error) {
                console.error('[Cubeshot] Failed to import texture:', error);
-               api.showNotification('Failed to import texture', 'error');
+               ctx.workbench.notify('Failed to import texture', 'error');
           }
      }
 }
@@ -3028,13 +3018,13 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
                if (!await customAssetStorage.isInitialized()) {
                     const initialized = await customAssetStorage.initialize();
                     if (!initialized) {
-                         api.showNotification('Please select a folder to store custom assets', 'warning');
+                         ctx.workbench.notify('Please select a folder to store custom assets', 'warning');
                          return;
                     }
                }
 
                // Request OBJ file
-               const modelFile = await api.requestReadFile({
+               const modelFile = await ctx.files.pick({
                     extensions: ['.obj'],
                     multiple: false
                }) as File;
@@ -3042,7 +3032,7 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
                if (!modelFile) return;
 
                // Ask for model ID/name
-               const nameResult = await api.showDialog('Add Custom Model', 'Enter a name for this model:', [
+               const nameResult = await ctx.workbench.form('Add Custom Model', 'Enter a name for this model:', [
                     {
                          type: 'text',
                          label: 'Model Name',
@@ -3053,20 +3043,20 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
 
                if (!nameResult || !nameResult[0]) return;
 
-               const modelName = (nameResult[0] as any).value?.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+               const modelName = String(nameResult[0].value ?? "").toUpperCase().replace(/[^A-Z0-9_]/g, '_');
                if (!modelName) {
-                    api.showNotification('Invalid model name', 'error');
+                    ctx.workbench.notify('Invalid model name', 'error');
                     return;
                }
 
                // Check for duplicate IDs
                if (MODELS.includes(modelName)) {
-                    api.showNotification(`Model "${modelName}" already exists`, 'error');
+                    ctx.workbench.notify(`Model "${modelName}" already exists`, 'error');
                     return;
                }
 
                // Ask if they want to upload a texture
-               const textureResult = await api.showDialog('Model Texture', 'Do you want to upload a texture for this model?', [
+               const textureResult = await ctx.workbench.form('Model Texture', 'Do you want to upload a texture for this model?', [
                     {
                          type: 'checkbox',
                          label: 'Upload texture',
@@ -3076,8 +3066,8 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
 
                let textureBlob: Blob | undefined;
 
-               if (textureResult && (textureResult[0] as any).value) {
-                    const textureFile = await api.requestReadFile({
+               if (textureResult && textureResult[0]?.value) {
+                    const textureFile = await ctx.files.pick({
                          extensions: ['.png', '.jpg', '.jpeg', '.webp'],
                          mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
                          multiple: false
@@ -3094,7 +3084,7 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
                // Save to storage
                const urls = await customAssetStorage.saveModel(modelName, modelName, modelBlob, textureBlob);
                if (!urls) {
-                    api.showNotification('Failed to save model', 'error');
+                    ctx.workbench.notify('Failed to save model', 'error');
                     return;
                }
 
@@ -3117,12 +3107,12 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
                // Generate thumbnail for the model
                let thumbnailUrl: string | undefined;
                try {
-                    const object = await api.import("obj", modelBlob);
+                    const object = await ctx.objects.importModel("obj", modelBlob);
                     if (object) {
                          // Apply texture if we have one
                          if (urls.textureUrl) {
-                              object.traverse((child: any) => {
-                                   if (child.isMesh) {
+                              object.traverse((child) => {
+                                   if (child instanceof Mesh) {
                                         const texture = loadTexture(urls.textureUrl!);
                                         child.material = new MeshStandardMaterial({
                                              map: texture,
@@ -3133,7 +3123,7 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
                               });
                          }
 
-                         thumbnailUrl = await api.generateThumbnailDataURL(object, DEFAULT_THUMBNAIL_OPTIONS);
+                         thumbnailUrl = await ctx.objects.thumbnail(object, DEFAULT_THUMBNAIL_OPTIONS);
                     }
                } catch (e) {
                     console.warn('[Cubeshot] Failed to generate thumbnail for custom model:', e);
@@ -3141,7 +3131,7 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
 
                // Create store entry
                const storeEntry = new CSCustomModelStoreEntry(modelName, modelName, thumbnailUrl);
-               api.addCustomStoreObject(storeEntry, CUBESHOT_CUSTOM_MODELS_FOLDER_ID);
+               ctx.library.entry(storeEntry, CUBESHOT_CUSTOM_MODELS_FOLDER_ID);
 
                // Also add a prefab store entry
                const prefabStoreEntry = new CSObjectTypeStoreEntry(
@@ -3150,13 +3140,13 @@ class CSAddCustomModelStoreEntry extends CustomStoreObject {
                     CSMeshObject
                );
                prefabStoreEntry.customModelId = modelName;
-               api.addCustomStoreObject(prefabStoreEntry, CUBESHOT_PREFAB_FOLDER_ID);
+               ctx.library.entry(prefabStoreEntry, CUBESHOT_PREFAB_FOLDER_ID);
 
-               api.showNotification(`Added custom model: ${modelName}`, 'success');
+               ctx.workbench.notify(`Added custom model: ${modelName}`, 'success');
 
           } catch (error) {
                console.error('[Cubeshot] Failed to import model:', error);
-               api.showNotification('Failed to import model', 'error');
+               ctx.workbench.notify('Failed to import model', 'error');
           }
      }
 }
@@ -3166,7 +3156,7 @@ const CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID = 'cubeshot-custom-textures';
 const CUBESHOT_CUSTOM_MODELS_FOLDER_ID = 'cubeshot-custom-models';
 
 
-export async function generateCubeSVG(state: { rotX: number, rotY: number, cubeSize: number, gap: number, texture: string }): string {
+async function generateCubeSVG(state: { rotX: number, rotY: number, cubeSize: number, gap: number, texture: string }): Promise<string> {
 
      // Convert blob URL to base64 data URL if needed
      let textureDataUrl = state.texture;
@@ -3283,7 +3273,7 @@ export async function generateCubeSVG(state: { rotX: number, rotY: number, cubeS
  </svg>`;
 }
 
-export const toDataURL = (svg: string) => `data:image/svg+xml;base64,${btoa(svg)}`;
+const toDataURL = (svg: string) => `data:image/svg+xml;base64,${btoa(svg)}`;
 
 const CUBESHOT_MISC_FOLDER_ID = 'cubeshot-miscs';
 const CUBESHOT_CUBE_FOLDER_ID = 'cubeshot-cubes';
@@ -3302,13 +3292,13 @@ const capitalize = (str: string) => str.charAt(0).toUpperCase() + str.slice(1).t
 
 // Initialize Blocks folder
 createStoreFolder('Blocks', CUBESHOT_CUBE_FOLDER_ID, 100);
-if (api.hasFolder(CUBESHOT_CUBE_FOLDER_ID)) {
+if (ctx.library.hasFolder(CUBESHOT_CUBE_FOLDER_ID)) {
      for (const cubeTexture of TEXTURE_IDS) {
           if (MISSING_TEXTURES.includes(cubeTexture)) continue;
 
           const storeEntry = new CSObjectTypeStoreEntry(
                capitalize(cubeTexture),
-               [toDataURL(generateCubeSVG({
+               [toDataURL(await generateCubeSVG({
                     rotX: 35,
                     rotY: 45,
                     gap: 0,
@@ -3318,13 +3308,13 @@ if (api.hasFolder(CUBESHOT_CUBE_FOLDER_ID)) {
                CSCubeObject
           );
           storeEntry.customTextureId = cubeTexture;
-          api.addCustomStoreObject(storeEntry, CUBESHOT_CUBE_FOLDER_ID);
+          ctx.library.entry(storeEntry, CUBESHOT_CUBE_FOLDER_ID);
      }
 }
 
 // Initialize Prefabs folder
 createStoreFolder('Prefabs', CUBESHOT_PREFAB_FOLDER_ID, 100);
-if (api.hasFolder(CUBESHOT_PREFAB_FOLDER_ID)) {
+if (ctx.library.hasFolder(CUBESHOT_PREFAB_FOLDER_ID)) {
      for (const prefab of MODELS) {
           const storeEntry = new CSObjectTypeStoreEntry(
                capitalize(prefab),
@@ -3332,7 +3322,7 @@ if (api.hasFolder(CUBESHOT_PREFAB_FOLDER_ID)) {
                CSMeshObject
           );
           storeEntry.customModelId = prefab;
-          api.addCustomStoreObject(storeEntry, CUBESHOT_PREFAB_FOLDER_ID);
+          ctx.library.entry(storeEntry, CUBESHOT_PREFAB_FOLDER_ID);
 
           // Generate thumbnail asynchronously
           (async () => {
@@ -3343,15 +3333,15 @@ if (api.hasFolder(CUBESHOT_PREFAB_FOLDER_ID)) {
                          return;
                     }
 
-                    const object = await api.import("obj", blob);
+                    const object = await ctx.objects.importModel("obj", blob);
                     if (!object) {
                          console.warn(`[Cubeshot] Failed to load model for thumbnail: ${prefab}`);
                          return;
                     }
 
                     let mesh: Mesh | undefined;
-                    object.traverse((child: any) => {
-                         if (child.isMesh) mesh = child;
+                    object.traverse((child) => {
+                         if (child instanceof Mesh) mesh = child;
                     });
 
                     const material = await new Promise<MeshStandardMaterial>(resolve => {
@@ -3360,9 +3350,9 @@ if (api.hasFolder(CUBESHOT_PREFAB_FOLDER_ID)) {
 
                     if (mesh) mesh.material = material;
 
-                    const thumbnailDataURL = await api.generateThumbnailDataURL(object, DEFAULT_THUMBNAIL_OPTIONS);
+                    const thumbnailDataURL = await ctx.objects.thumbnail(object, DEFAULT_THUMBNAIL_OPTIONS);
                     storeEntry.icon = [thumbnailDataURL, CSMeshObject.icon[1]];
-                    api.logInfo(`Generated thumbnail for ${prefab}`);
+                    ctx.workbench.log(`Generated thumbnail for ${prefab}`);
                } catch (error) {
                     console.error(`[Cubeshot] Error generating thumbnail for ${prefab}:`, error);
                }
@@ -3372,7 +3362,7 @@ if (api.hasFolder(CUBESHOT_PREFAB_FOLDER_ID)) {
 
 // Initialize Planes folder
 createStoreFolder('Planes', CUBESHOT_PLANE_FOLDER_ID, 100, false);
-if (api.hasFolder(CUBESHOT_PLANE_FOLDER_ID)) {
+if (ctx.library.hasFolder(CUBESHOT_PLANE_FOLDER_ID)) {
      for (const planeTexture of TEXTURE_IDS) {
           if (MISSING_TEXTURES.includes(planeTexture)) continue;
 
@@ -3382,13 +3372,13 @@ if (api.hasFolder(CUBESHOT_PLANE_FOLDER_ID)) {
                CSPlaneObject
           );
           storeEntry.customTextureId = planeTexture;
-          api.addCustomStoreObject(storeEntry, CUBESHOT_PLANE_FOLDER_ID);
+          ctx.library.entry(storeEntry, CUBESHOT_PLANE_FOLDER_ID);
      }
 }
 
 // Initialize Misc folder
 createStoreFolder('Misc', CUBESHOT_MISC_FOLDER_ID, 100);
-if (api.hasFolder(CUBESHOT_MISC_FOLDER_ID)) {
+if (ctx.library.hasFolder(CUBESHOT_MISC_FOLDER_ID)) {
      for (const misc of Object.keys(CUBESHOT_MISC_OBJECTS)) {
           if (MODELS.includes(misc)) continue;
 
@@ -3398,22 +3388,22 @@ if (api.hasFolder(CUBESHOT_MISC_FOLDER_ID)) {
                CUBESHOT_MISC_OBJECTS[misc as keyof typeof CUBESHOT_MISC_OBJECTS]
           );
           storeEntry.customModelId = misc;
-          api.addCustomStoreObject(storeEntry, CUBESHOT_MISC_FOLDER_ID);
+          ctx.library.entry(storeEntry, CUBESHOT_MISC_FOLDER_ID);
      }
 }
 
 // Initialize Custom Textures folder
 createStoreFolder('Custom Textures', CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID, 90);
-if (api.hasFolder(CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID)) {
+if (ctx.library.hasFolder(CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID)) {
      const addTextureEntry = new CSAddCustomTextureStoreEntry();
-     api.addCustomStoreObject(addTextureEntry, CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID);
+     ctx.library.entry(addTextureEntry, CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID);
 }
 
 // Initialize Custom Models folder
 createStoreFolder('Custom Models', CUBESHOT_CUSTOM_MODELS_FOLDER_ID, 89);
-if (api.hasFolder(CUBESHOT_CUSTOM_MODELS_FOLDER_ID)) {
+if (ctx.library.hasFolder(CUBESHOT_CUSTOM_MODELS_FOLDER_ID)) {
      const addModelEntry = new CSAddCustomModelStoreEntry();
-     api.addCustomStoreObject(addModelEntry, CUBESHOT_CUSTOM_MODELS_FOLDER_ID);
+     ctx.library.entry(addModelEntry, CUBESHOT_CUSTOM_MODELS_FOLDER_ID);
 }
 
 // Load previously saved custom assets
@@ -3430,12 +3420,12 @@ const initAssets = async () => {
 
           const storeEntry = new CSCustomTextureStoreEntry(texture.id, texture.name, texture.blobUrl);
 
-          api.addCustomStoreObject(storeEntry, CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID);
+          ctx.library.entry(storeEntry, CUBESHOT_CUSTOM_TEXTURES_FOLDER_ID);
 
           // Also add a cube entry with this texture
           const cubeStoreEntry = new CSObjectTypeStoreEntry(
                capitalize(texture.name),
-               [toDataURL(generateCubeSVG({
+               [toDataURL(await generateCubeSVG({
                     rotX: 35,
                     rotY: 45,
                     gap: 0,
@@ -3447,7 +3437,7 @@ const initAssets = async () => {
 
           cubeStoreEntry.customTextureId = texture.id;
 
-          api.addCustomStoreObject(cubeStoreEntry, CUBESHOT_CUBE_FOLDER_ID);
+          ctx.library.entry(cubeStoreEntry, CUBESHOT_CUBE_FOLDER_ID);
      }
 
      // Create store entries for loaded custom models
@@ -3459,12 +3449,12 @@ const initAssets = async () => {
                if (blobPromise) {
                     const resolvedBlob = await blobPromise;
                     if (!resolvedBlob) continue;
-                    const object = await api.import("obj", resolvedBlob);
+                    const object = await ctx.objects.importModel("obj", resolvedBlob);
                     if (object) {
                          // Apply texture if we have one
                          if (model.textureBlobUrl) {
-                              object.traverse((child: any) => {
-                                   if (child.isMesh) {
+                              object.traverse((child) => {
+                                   if (child instanceof Mesh) {
                                         const texture = loadTexture(model.textureBlobUrl!);
                                         child.material = new MeshStandardMaterial({
                                              map: texture,
@@ -3475,7 +3465,7 @@ const initAssets = async () => {
                               });
                          }
 
-                         thumbnailUrl = await api.generateThumbnailDataURL(object, DEFAULT_THUMBNAIL_OPTIONS);
+                         thumbnailUrl = await ctx.objects.thumbnail(object, DEFAULT_THUMBNAIL_OPTIONS);
                     }
                }
           } catch (e) {
@@ -3483,7 +3473,7 @@ const initAssets = async () => {
           }
 
           const storeEntry = new CSCustomModelStoreEntry(model.id, model.name, thumbnailUrl);
-          api.addCustomStoreObject(storeEntry, CUBESHOT_CUSTOM_MODELS_FOLDER_ID);
+          ctx.library.entry(storeEntry, CUBESHOT_CUSTOM_MODELS_FOLDER_ID);
 
           // Also add a prefab store entry
           const prefabStoreEntry = new CSObjectTypeStoreEntry(
@@ -3492,11 +3482,11 @@ const initAssets = async () => {
                CSMeshObject
           );
           prefabStoreEntry.customModelId = model.id;
-          api.addCustomStoreObject(prefabStoreEntry, CUBESHOT_PREFAB_FOLDER_ID);
+          ctx.library.entry(prefabStoreEntry, CUBESHOT_PREFAB_FOLDER_ID);
      }
 
      if (customTextures.length > 0 || customModels.length > 0) {
-          api.logInfo(`[Cubeshot] Loaded ${customTextures.length} custom textures and ${customModels.length} custom models`);
+          ctx.workbench.log(`[Cubeshot] Loaded ${customTextures.length} custom textures and ${customModels.length} custom models`);
      }
 
 
@@ -3506,7 +3496,7 @@ type CSObject = CSCubeObject | CSPlaneObject | CSLadderObject | CSSpawnPointObje
 
 const repo: Set<ICSObject> = new Set();
 
-function createObjectFromMapData(data: MapObject, store: StoreAdapter): CSObject {
+function createObjectFromMapData(data: MapObject, store: SceneDocument): CSObject {
 
      let object: CSObject;
 
@@ -3531,9 +3521,8 @@ function createObjectFromMapData(data: MapObject, store: StoreAdapter): CSObject
 
      object.fromMapObject(data);
 
-     api.object("add", object);
+     ctx.objects.add(object);
 
-     // @ts-ignore womp womp
      requestAnimationFrame(() => object.updateBound());
 
      repo.add(object)
@@ -3544,7 +3533,7 @@ function createObjectFromMapData(data: MapObject, store: StoreAdapter): CSObject
 async function importMap(json?: CubeshotMapData) {
 
      if (!json) {
-          const file = await api.requestReadFile({ extensions: ['.json'] }) as File;
+          const file = await ctx.files.pick({ extensions: ['.json'] }) as File;
 
           if (!file) return;
 
@@ -3553,7 +3542,7 @@ async function importMap(json?: CubeshotMapData) {
           json = JSON.parse(text) as CubeshotMapData
      }
 
-     const store = api.getStore();
+     const store = ctx.objects.document();
 
      for (const data of json.objects) {
 
@@ -3575,7 +3564,7 @@ async function importMap(json?: CubeshotMapData) {
 
           object.init(store);
 
-          api.object("add", object);
+          ctx.objects.add(object);
 
           repo.add(object)
 
@@ -3584,7 +3573,7 @@ async function importMap(json?: CubeshotMapData) {
 }
 
 async function exportMap() {
-     const store = api.getStore();
+     const store = ctx.objects.document();
      const objects: MapObject[] = [];
      const spawns: number[][] = [];
 
@@ -3616,7 +3605,7 @@ async function exportMap() {
           ...environmentData,
      };
 
-     await api.requestSaveFile(JSON.stringify(data), { suggestedName: 'map.json' });
+     await ctx.files.save(JSON.stringify(data), { suggestedName: 'map.json' });
 }
 
 /**
@@ -3631,7 +3620,7 @@ async function exportMap() {
 function scaleMap(scaleFactor: number) {
      if (scaleFactor <= 0 || scaleFactor === currentMapScale) return;
 
-     const store = api.getStore();
+     const store = ctx.objects.document();
      if (!store.customObjects) return;
 
      // Calculate the relative scale change from current to new
@@ -3701,7 +3690,7 @@ function scaleMap(scaleFactor: number) {
           plane.update();
      }
 
-     api.showNotification(`Map scaled to ${(scaleFactor * 100).toFixed(0)}%`, 'success');
+     ctx.workbench.notify(`Map scaled to ${(scaleFactor * 100).toFixed(0)}%`, 'success');
 }
 
 /**
@@ -3712,7 +3701,7 @@ interface GeneratedMapData extends CubeshotMapData {
      shadScale?: number;
 }
 
-function getEnvironmentMapData(store: StoreAdapter): Pick<CubeshotMapData, "sky" | "fog" | "fogD" | "light" | "ambient" | "csm"> {
+function getEnvironmentMapData(store: SceneDocument): Pick<CubeshotMapData, "sky" | "fog" | "fogD" | "light" | "ambient" | "csm"> {
      const environment = store.environment;
      if (!environment) return {};
 
@@ -3733,25 +3722,15 @@ function getEnvironmentMapData(store: StoreAdapter): Pick<CubeshotMapData, "sky"
           light: lightColor,
           ambient: sky,
           csm: {
-               cascades: parameters.csm.cascades,
-               maxFar: parameters.csm.maxFar,
-               mode: String(parameters.csm.mode),
-               shadowMapSize: parameters.csm.shadowMapSize,
-               shadowBias: parameters.csm.shadowBias,
-               shadowNormalBias: parameters.csm.shadowNormalBias,
-               fade: parameters.csm.fade,
                lightDirection: parameters.csm.lightDirection.toArray() as [number, number, number],
                lightIntensity: parameters.csm.lightIntensity,
                lightColor,
-               lightNear: parameters.csm.lightNear,
-               lightFar: parameters.csm.lightFar,
-               lightMargin: parameters.csm.lightMargin,
           }
      };
 }
 
 function generateMapData(): GeneratedMapData {
-     const store = api.getStore();
+     const store = ctx.objects.document();
      const objects: MapObject[] = [];
      const spawns: number[][] = [];
 
@@ -3795,7 +3774,7 @@ const CUBESHOT_SANDBOX_ORIGIN = 'https://test.cubeshot.io';
 // const CUBESHOT_SANDBOX_URL = "http://localhost:5173"
 // const CUBESHOT_SANDBOX_ORIGIN = "http://localhost:5173"
 
-let sandboxHandle: ReturnType<typeof api.createIframeWindow> | null = null;
+let sandboxHandle: ReturnType<typeof ctx.workbench.window> | null = null;
 let sandboxReady = false;
 let sandboxCapabilities: string[] = [];
 
@@ -3832,7 +3811,7 @@ async function collectCustomAssetsForMap(mapData: CubeshotMapData): Promise<{
                     const buffer = await response.arrayBuffer();
                     textureBuffers[textureId] = buffer;
                } catch (error) {
-                    api.log(`${LOG_PREFIX} Failed to fetch texture ${textureId}: ${error}`);
+                    ctx.workbench.log(`${LOG_PREFIX} Failed to fetch texture ${textureId}: ${error}`);
                }
           }
      }
@@ -3857,7 +3836,7 @@ async function collectCustomAssetsForMap(mapData: CubeshotMapData): Promise<{
                          modelBuffers[modelId] = modelData;
                     }
                } catch (error) {
-                    api.log(`${LOG_PREFIX} Failed to fetch model ${modelId}: ${error}`);
+                    ctx.workbench.log(`${LOG_PREFIX} Failed to fetch model ${modelId}: ${error}`);
                }
           }
      }
@@ -3879,7 +3858,7 @@ async function sendMapToSandbox() {
           Object.keys(customAssets.models).length > 0;
 
      if (hasCustomAssets) {
-          api.log(`${LOG_PREFIX} Including ${Object.keys(customAssets.textures).length} custom textures and ${Object.keys(customAssets.models).length} custom models`);
+          ctx.workbench.log(`${LOG_PREFIX} Including ${Object.keys(customAssets.textures).length} custom textures and ${Object.keys(customAssets.models).length} custom models`);
      }
 
      // Convert to IframeBridge CustomMapData format
@@ -3908,7 +3887,7 @@ async function sendMapToSandbox() {
           type: 'loadMap',
           payload
      }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} Map data sent to sandbox (${mapData.objects.length} objects, ${mapData.spawns?.length || 0} spawns)`);
+     ctx.workbench.log(`${LOG_PREFIX} Map data sent to sandbox (${mapData.objects.length} objects, ${mapData.spawns?.length || 0} spawns)`);
 }
 
 /**
@@ -3924,7 +3903,7 @@ function setPlayerConfig(username?: string, classIndex?: number) {
                classIndex: classIndex ?? 0
           }
      }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} Player config sent to sandbox`);
+     ctx.workbench.log(`${LOG_PREFIX} Player config sent to sandbox`);
 }
 
 /**
@@ -3937,7 +3916,7 @@ function setPlayerLoadout(classIndex: number) {
           type: 'setLoadout',
           payload: { classIndex }
      }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} Loadout set to class ${classIndex}`);
+     ctx.workbench.log(`${LOG_PREFIX} Loadout set to class ${classIndex}`);
 }
 
 function openSandboxPreview() {
@@ -3949,18 +3928,18 @@ function openSandboxPreview() {
      sandboxReady = false;
      sandboxCapabilities = [];
 
-     sandboxHandle = api.createIframeWindow({
+     sandboxHandle = ctx.workbench.window({
           id: 'cubeshot-sandbox',
           title: 'Cubeshot Sandbox',
           icon: 'uil uil-play',
           src: CUBESHOT_SANDBOX_URL,
           sandbox: 'allow-scripts allow-same-origin allow-forms allow-pointer-lock',
           onLoad: () => {
-               api.log(`${LOG_PREFIX} Sandbox iframe loaded, waiting for ready message...`);
+               ctx.workbench.log(`${LOG_PREFIX} Sandbox iframe loaded, waiting for ready message...`);
           },
           onMessage: (data) => {
                // Handle messages from the IframeBridge
-               const message = data as { type: string; payload?: any; messageId?: string };
+               const message = data as { type: string; payload?: { capabilities?:string[]; success?:boolean; timestamp?:number; type?:string; message?:string; error?:string }; messageId?: string };
 
                if (!message || typeof message.type !== 'string') return;
 
@@ -3969,7 +3948,7 @@ function openSandboxPreview() {
                          // Game is ready to receive messages
                          sandboxReady = true;
                          sandboxCapabilities = message.payload?.capabilities || [];
-                         api.log(`${LOG_PREFIX} Sandbox ready with capabilities: ${sandboxCapabilities.join(', ')}`);
+                         ctx.workbench.log(`${LOG_PREFIX} Sandbox ready with capabilities: ${sandboxCapabilities.join(', ')}`);
 
                          // Set default player config
                          setPlayerConfig('MapEditor', 0);
@@ -3980,11 +3959,11 @@ function openSandboxPreview() {
 
                     case 'mapLoaded':
                          if (message.payload?.success) {
-                              api.log(`${LOG_PREFIX} Map loaded successfully in sandbox`);
+                              ctx.workbench.log(`${LOG_PREFIX} Map loaded successfully in sandbox`);
                               // Optionally auto-start the game
                               // startSandboxGame();
                          } else {
-                              api.log(`${LOG_PREFIX} Map loading failed`, 'error');
+                              ctx.workbench.log(`${LOG_PREFIX} Map loading failed`, 'error');
                          }
                          break;
 
@@ -4000,29 +3979,29 @@ function openSandboxPreview() {
 
                     case 'gameEvent':
                          // Game events (spawn, kill, damage, etc.)
-                         const event = message.payload as { type: string; data: any };
+                         const event = message.payload as { type: string; data: unknown };
                          if (event) {
-                              api.log(`${LOG_PREFIX} Game event: ${event.type}`);
+                              ctx.workbench.log(`${LOG_PREFIX} Game event: ${event.type}`);
                          }
                          break;
 
                     case 'error':
                          const error = message.payload as { message?: string; error?: string };
-                         api.log(`${LOG_PREFIX} Sandbox error: ${error?.message || error?.error || 'Unknown error'}`, 'error');
+                         ctx.workbench.log(`${LOG_PREFIX} Sandbox error: ${error?.message || error?.error || 'Unknown error'}`, 'error');
                          break;
 
                     case 'pong':
                          const timestamp = message.payload?.timestamp;
                          const latency = timestamp ? Date.now() - timestamp : 'unknown';
-                         api.log(`${LOG_PREFIX} Pong received (latency: ${latency}ms)`);
+                         ctx.workbench.log(`${LOG_PREFIX} Pong received (latency: ${latency}ms)`);
                          break;
 
                     default:
-                         api.log(`${LOG_PREFIX} Unknown message type: ${message.type}`);
+                         ctx.workbench.log(`${LOG_PREFIX} Unknown message type: ${message.type}`);
                }
           },
           onClose: () => {
-               api.log(`${LOG_PREFIX} Sandbox preview closed`);
+               ctx.workbench.log(`${LOG_PREFIX} Sandbox preview closed`);
                sandboxHandle = null;
                sandboxReady = false;
                sandboxCapabilities = [];
@@ -4040,12 +4019,12 @@ function refreshSandboxPreview() {
      }
 
      if (!sandboxReady) {
-          api.log(`${LOG_PREFIX} Sandbox not ready yet, waiting...`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox not ready yet, waiting...`, 'warn');
           return;
      }
 
      sendMapToSandbox();
-     api.log(`${LOG_PREFIX} Sandbox preview refreshed`);
+     ctx.workbench.log(`${LOG_PREFIX} Sandbox preview refreshed`);
 }
 
 /**
@@ -4065,15 +4044,15 @@ function closeSandboxPreview() {
  */
 function startSandboxGame() {
      if (!sandboxHandle?.isOpen()) {
-          api.log(`${LOG_PREFIX} Sandbox is not open`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox is not open`, 'warn');
           return;
      }
      if (!sandboxReady) {
-          api.log(`${LOG_PREFIX} Sandbox not ready yet`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox not ready yet`, 'warn');
           return;
      }
      sandboxHandle.sendMessage({ type: 'startGame' }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} Start game command sent to sandbox`);
+     ctx.workbench.log(`${LOG_PREFIX} Start game command sent to sandbox`);
 }
 
 /**
@@ -4081,15 +4060,15 @@ function startSandboxGame() {
  */
 function stopSandboxGame() {
      if (!sandboxHandle?.isOpen()) {
-          api.log(`${LOG_PREFIX} Sandbox is not open`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox is not open`, 'warn');
           return;
      }
      if (!sandboxReady) {
-          api.log(`${LOG_PREFIX} Sandbox not ready yet`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox not ready yet`, 'warn');
           return;
      }
      sandboxHandle.sendMessage({ type: 'stopGame' }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} Stop game command sent to sandbox`);
+     ctx.workbench.log(`${LOG_PREFIX} Stop game command sent to sandbox`);
 }
 
 /**
@@ -4097,11 +4076,11 @@ function stopSandboxGame() {
  */
 function pingSandbox() {
      if (!sandboxHandle?.isOpen()) {
-          api.log(`${LOG_PREFIX} Sandbox is not open`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox is not open`, 'warn');
           return;
      }
      sandboxHandle.sendMessage({ type: 'ping' }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} Ping sent to sandbox`);
+     ctx.workbench.log(`${LOG_PREFIX} Ping sent to sandbox`);
 }
 
 /**
@@ -4109,16 +4088,16 @@ function pingSandbox() {
  */
 function requestSandboxState() {
      if (!sandboxHandle?.isOpen() || !sandboxReady) {
-          api.log(`${LOG_PREFIX} Sandbox is not ready`, 'warn');
+          ctx.workbench.log(`${LOG_PREFIX} Sandbox is not ready`, 'warn');
           return;
      }
      sandboxHandle.sendMessage({ type: 'requestState' }, CUBESHOT_SANDBOX_ORIGIN);
-     api.log(`${LOG_PREFIX} State request sent to sandbox`);
+     ctx.workbench.log(`${LOG_PREFIX} State request sent to sandbox`);
 }
 
 const initializeEnvironment = async () => {
 
-     const store = api.getStore();
+     const store = ctx.objects.document();
 
      if (store.environment) {
 
@@ -4141,24 +4120,24 @@ const initializeEnvironment = async () => {
 
 Init: {
 
-     const store = api.getStore();
+     const store = ctx.objects.document();
 
-     api.registerImportFormat('cubeshot', { name: 'Cubeshot Map', extensions: ['.json'], import: async file => { await importMap(JSON.parse(await file.text()) as CubeshotMapData); return { success: true }; } });
-     api.registerExportFormat('cubeshot', { name: 'Cubeshot Map', extension: '.json', export: async () => { await exportMap(); return { success: true }; } });
+     ctx.workbench.importer('cubeshot', { name: 'Cubeshot Map', extensions: ['.json'], import: async file => { await importMap(JSON.parse(await file.text() ?? "") as CubeshotMapData); return { success: true }; } });
+     ctx.workbench.exporter('cubeshot', { name: 'Cubeshot Map', extension: '.json', export: async () => { await exportMap(); return { success: true }; } });
 
-     api.addMenuItem({ path: 'File/Import cubeshot', callback: importMap });
-     api.addMenuItem({ path: 'File/Export cubeshot', callback: exportMap });
+     ctx.workbench.menu({ path: 'File/Import cubeshot', callback: importMap });
+     ctx.workbench.menu({ path: 'File/Export cubeshot', callback: exportMap });
 
      // Sandbox preview menu items
-     api.addMenuItem({ path: 'View/Sandbox/Open Preview', callback: openSandboxPreview });
-     api.addMenuItem({ path: 'View/Sandbox/Refresh Preview', callback: refreshSandboxPreview });
-     api.addMenuItem({ path: 'View/Sandbox/Close Preview', callback: closeSandboxPreview });
-     api.addMenuItem({ path: 'View/Sandbox/Start Game', callback: startSandboxGame });
-     api.addMenuItem({ path: 'View/Sandbox/Stop Game', callback: stopSandboxGame });
-     api.addMenuItem({ path: 'View/Sandbox/Request State', callback: requestSandboxState });
-     api.addMenuItem({ path: 'View/Sandbox/Ping', callback: pingSandbox });
+     ctx.workbench.menu({ path: 'View/Sandbox/Open Preview', callback: openSandboxPreview });
+     ctx.workbench.menu({ path: 'View/Sandbox/Refresh Preview', callback: refreshSandboxPreview });
+     ctx.workbench.menu({ path: 'View/Sandbox/Close Preview', callback: closeSandboxPreview });
+     ctx.workbench.menu({ path: 'View/Sandbox/Start Game', callback: startSandboxGame });
+     ctx.workbench.menu({ path: 'View/Sandbox/Stop Game', callback: stopSandboxGame });
+     ctx.workbench.menu({ path: 'View/Sandbox/Request State', callback: requestSandboxState });
+     ctx.workbench.menu({ path: 'View/Sandbox/Ping', callback: pingSandbox });
 
-     await api.init('New Project', 'A Cubeshot map');
+     await ctx.objects.initialize('New Project', 'A Cubeshot map');
 
      // api.disableWindow('terminal', 'moduleExplorer');
      // api.lockInspectorGroup('environment', 'scene', 'camera', 'game', 'constraints', 'lightmap');
@@ -4186,10 +4165,10 @@ Init: {
      // const DEFAULT_FOLDERS_TO_DISABLE = ['materials', 'geometries', 'textures', 'animations', 'audio', 'files', 'scripts'];
      // for (const folderId of DEFAULT_FOLDERS_TO_DISABLE) api.disableFolder(folderId);
 
-     api.disableTextureCreation();
-     api.disableMaterialCreation();
+     ctx.library.restrictCreation("texture");
+     ctx.library.restrictCreation("material");
 
-     api.registerInspectorComponent({
+     ctx.workbench.inspector({
           name: MAP_SETTINGS_COMPONENT_NAME,
           title: 'Map Settings',
           icon: 'uil uil-map',
@@ -4216,7 +4195,7 @@ Init: {
           }
      });
 
-     await api.showDialog('', '', [
+     await ctx.workbench.form('', '', [
           {
                type: "markdown",
                value: WELCOME_MESSAGE,
@@ -4233,7 +4212,7 @@ Init: {
 
      if (IMPORT_FROM_URL_OPTION.value) {
 
-          let loading = api.showDialog('Loading...', IMPORT_FROM_URL_OPTION.value, [], { confirmText: null, maxWidth: "50%" });
+          let loading = ctx.workbench.form('Loading...', IMPORT_FROM_URL_OPTION.value, [], { confirmText: null, maxWidth: "50%" });
 
           const response = await fetch(IMPORT_FROM_URL_OPTION.value);
 
@@ -4247,7 +4226,7 @@ Init: {
 
                await loading.close();
 
-               loading = api.showDialog(`Importing ${json.name || 'untitled map'}`, `${json.objects.length} objects and ${json.spawns?.length || 0} spawn points `, [], { confirmText: null });
+               loading = ctx.workbench.form(`Importing ${json.name || 'untitled map'}`, `${json.objects.length} objects and ${json.spawns?.length || 0} spawn points `, [], { confirmText: null });
 
                await importMap(json);
 
@@ -4260,27 +4239,6 @@ Init: {
      await initializeEnvironment();
 
 
-     Nodes: {
-
-          if (!store.nodes) break Nodes;
-
-          const [ssao] = store.nodes.getNodesByType("SSAOEffectNode");
-
-          if (!ssao) break Nodes;
-
-          ssao.options.aoSamples.value = 8;
-          ssao.options.denoiseSamples.value = 8;
-          ssao.options.denoiseRadius.value = 8
-          ssao.options.halfRes.value = true;
-          ssao.options.depthAwareUpsampling.value = false;
-
-          const [postprocessing] = store.nodes.getNodesByType("PostprocessorNode");
-
-          if (postprocessing) {
-               postprocessing.options.multisampling.value = 0;
-          }
-
-     }
 
 
      store.camera?.position.set(-185, 180, 225)
@@ -4309,15 +4267,15 @@ const unregister = (object: ICSObject) => {
 
 
 
-const handleRegisterState = (cmd: Command, action: 'register' | 'unregister') => {
+const handleRegisterState = (cmd: AppliedCommand, action: 'register' | 'unregister') => {
      if (!(cmd.object instanceof ICSObject)) return;
      if (action === 'register') register(cmd.object);
      else if (action === 'unregister') unregister(cmd.object);
 };
 
-const processCommand = (command: Command | ArrayCommand, action: 'apply' | 'revert', init: boolean = false) => {
+const processCommand = (command: AppliedCommand, action: 'apply' | 'revert', init: boolean = false) => {
 
-     if ("list" in command && command.list.length > 0) {
+     if (command.list?.length) {
 
           for (const sub of command.list) processCommand(sub, action);
 
@@ -4333,9 +4291,11 @@ const processCommand = (command: Command | ArrayCommand, action: 'apply' | 'reve
 };
 
 
-api.events.on(EDITOR_EVENTS.command.applied, ({ command, action }) => {
+ctx.objects.onCommand( ({ command, action }) => {
      if (!["ArrayCommand", "AddObjectCommand", "RemoveObjectCommand"].includes(command.type)) return;
      if (action === "execute" && !("list" in command) && command.userData?.import) return;
      processCommand(command, action === "undo" ? "revert" : "apply", action === "execute");
      if (action === "execute") requestAnimationFrame(initializeEnvironment);
 });
+
+}
