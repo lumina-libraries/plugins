@@ -1,3 +1,4 @@
+import { EDITOR_EVENTS } from "@lumina-engine/events";
 import type StoreAdapter from "@lumina-engine/store";
 import type { ArrayCommand, Command } from "@lumina-engine/commands";
 import type { IPluginAPI } from "@lumina-engine/types";
@@ -2763,12 +2764,12 @@ export class CSMeshObject extends ICSObject {
      }
 }
 
-api.registerCustomObject('Cube', CSCubeObject);
-api.registerCustomObject('Plane', CSPlaneObject);
-api.registerCustomObject('Ladder', CSLadderObject);
-api.registerCustomObject('Spawn Point', CSSpawnPointObject);
-api.registerCustomObject('Death Zone', CSDeathZoneObject);
-api.registerCustomObject('Prefab', CSMeshObject);
+await api.registerCustomObject('Cube', CSCubeObject);
+await api.registerCustomObject('Plane', CSPlaneObject);
+await api.registerCustomObject('Ladder', CSLadderObject);
+await api.registerCustomObject('Spawn Point', CSSpawnPointObject);
+await api.registerCustomObject('Death Zone', CSDeathZoneObject);
+await api.registerCustomObject('Prefab', CSMeshObject);
 
 
 class CSObjectTypeStoreEntry extends CustomStoreObject {
@@ -3223,7 +3224,7 @@ export async function generateCubeSVG(state: { rotX: number, rotY: number, cubeS
                  function render() {
                      const rx = rotX * Math.PI / 180;
                      const ry = rotY * Math.PI / 180;
-                     let html = '';
+                     const facesLayer = document.createDocumentFragment();
                      
                      faces.forEach(function(face) {
                          const nRot = rotatePoint(face.n.x, face.n.y, face.n.z, rx, ry);
@@ -3241,10 +3242,23 @@ export async function generateCubeSVG(state: { rotX: number, rotY: number, cubeS
                              const light = nRot.y * -0.5 + nRot.x * 0.2 + 0.8; 
                              const shade = Math.max(0, Math.min(0.6, 1 - light));
                              
-                             html += '<g><rect x="0" y="0" width="' + s + '" height="' + s + '" fill="url(#cubeTexture)" transform="' + mat + '" /><rect x="0" y="0" width="' + s + '" height="' + s + '" fill="black" opacity="' + shade.toFixed(2) + '" transform="' + mat + '" style="pointer-events:none;" /></g>';
+                             const group = document.createElementNS(container.namespaceURI, 'g');
+                             for (const fill of ['url(#cubeTexture)', 'black']) {
+                                 const rect = document.createElementNS(container.namespaceURI, 'rect');
+                                 rect.setAttribute('width', String(s));
+                                 rect.setAttribute('height', String(s));
+                                 rect.setAttribute('fill', fill);
+                                 rect.setAttribute('transform', mat);
+                                 if (fill === 'black') {
+                                     rect.setAttribute('opacity', shade.toFixed(2));
+                                     rect.setAttribute('pointer-events', 'none');
+                                 }
+                                 group.appendChild(rect);
+                             }
+                             facesLayer.appendChild(group);
                          }
                      });
-                     container.innerHTML = html;
+                     container.replaceChildren(facesLayer);
                  }
                  
                  // Start animation on load
@@ -4129,7 +4143,7 @@ Init: {
 
      const store = api.getStore();
 
-     api.registerImportFormat('cubeshot', { name: 'Cubeshot Map', extensions: ['.json'], import: async () => { await importMap(); return { success: true }; } });
+     api.registerImportFormat('cubeshot', { name: 'Cubeshot Map', extensions: ['.json'], import: async file => { await importMap(JSON.parse(await file.text()) as CubeshotMapData); return { success: true }; } });
      api.registerExportFormat('cubeshot', { name: 'Cubeshot Map', extension: '.json', export: async () => { await exportMap(); return { success: true }; } });
 
      api.addMenuItem({ path: 'File/Import cubeshot', callback: importMap });
@@ -4319,17 +4333,9 @@ const processCommand = (command: Command | ArrayCommand, action: 'apply' | 'reve
 };
 
 
-api.onCommandEvent('undo', ({ command }) => processCommand(command, 'revert'), ["ArrayCommand", "AddObjectCommand", "RemoveObjectCommand"]);
-
-api.onCommandEvent('redo', ({ command }) => processCommand(command, 'apply'), ["ArrayCommand", "AddObjectCommand", "RemoveObjectCommand"]);
-
-api.onCommandEvent('execute', ({ command }) => {
-
-     if ("list" in command == false && command.userData.import == true) return;
-
-     processCommand(command, 'apply', true);
-
-     // @ts-expect-error - requestAnimationFrame is not defined
-     requestAnimationFrame(initializeEnvironment);
-
-}, ["ArrayCommand", "AddObjectCommand", "RemoveObjectCommand"]);
+api.events.on(EDITOR_EVENTS.command.applied, ({ command, action }) => {
+     if (!["ArrayCommand", "AddObjectCommand", "RemoveObjectCommand"].includes(command.type)) return;
+     if (action === "execute" && !("list" in command) && command.userData?.import) return;
+     processCommand(command, action === "undo" ? "revert" : "apply", action === "execute");
+     if (action === "execute") requestAnimationFrame(initializeEnvironment);
+});
