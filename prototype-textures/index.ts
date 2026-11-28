@@ -60,13 +60,14 @@ export function activate(ctx: TrustedEditorContext): void {
     const dialog = ctx.dialogs.markdown("Prototype textures", LOADING_MESSAGE);
     try {
       if (created) await ctx.dialogs.markdown("Prototype textures", ALREADY_CREATED_MESSAGE).closed;
-      await Promise.all(TEXTURES.map(async ({ name, src }) => {
+      const imported = await Promise.all(TEXTURES.map(async ({ name, src }) => {
         const texture = await loader.loadAsync(src);
         const material = MaterialLoader.createMaterialFromType("TriplanarMaterial") as MeshStandardMaterial;
         material.map = texture;
         material.name = texture.name = name;
-        ctx.library.addMaterial(FOLDER_ID, material, texture);
+        return {material,texture};
       }));
+      for (const {material,texture} of imported) ctx.library.addMaterial(FOLDER_ID,material,texture);
       created = true;
       action.dispose();
     } finally { dialog.close(); }

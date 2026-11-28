@@ -31,7 +31,7 @@ import {
 
 export const manifest: Manifest = {
   id:"cubeshot",version:"1.0.0",kind:"trusted",activationEvents:["onStartup"],
-  contributes:{objectTypes:["Cube","Plane","Ladder","Spawn Point","Death Zone","Prefab"].map(title=>({id:title,title})),importers:[{id:"cubeshot",title:"Cubeshot Map"}],exporters:[{id:"cubeshot",title:"Cubeshot Map"}]}
+  contributes:{objectTypes:[{"id":"Cube","title":"Cube"},{"id":"Plane","title":"Plane"},{"id":"Ladder","title":"Ladder"},{"id":"Spawn Point","title":"Spawn Point"},{"id":"Death Zone","title":"Death Zone"},{"id":"Prefab","title":"Prefab"}],importers:[{id:"cubeshot",title:"Cubeshot Map"}],exporters:[{id:"cubeshot",title:"Cubeshot Map"}]}
 };
 export async function activate(ctx: TrustedEditorContext): Promise<void> {
 
@@ -1353,6 +1353,30 @@ function makeStandardMaterial(color: number, opts?: MeshStandardMaterialParamete
 // The updating the components call the update event.
 abstract class ICSObject extends CustomObject3D {
 
+     bake(): Object3D {
+          let result: Object3D;
+          if (this instanceof CSCubeObject) {
+               const texture=textureManager.getTexture(this.texture);
+               const material=new MeshStandardMaterial({color:new Color(this.color).multiplyScalar(1-this.darken*0.5),map:texture?.image ? texture : null});
+               result = new Mesh(new BoxGeometry(1,1,1),material);
+          } else if (this instanceof CSMeshObject) {
+               const group = meshManager.groups.get(this.model);
+               if (!group?.geometry || !group.material) throw Error("Load prefab geometry before baking " + this.model);
+               result = new Mesh(group.geometry,group.material);
+          } else if (this instanceof CSPlaneObject || this instanceof CSLadderObject) {
+               result=this.bakedVisual();
+               result.userData.collision=this.collision;
+               return result;
+          } else if (this instanceof CSSpawnPointObject) result = ctx.objects.marker("spawn");
+          else { result = ctx.objects.marker("bounds"); result.userData.zone = "death"; }
+          result.position.copy(this.position);
+          result.quaternion.copy(this.quaternion);
+          result.scale.copy(this.scale);
+          if (this instanceof CSCubeObject) result.position.y += this.scale.y / 2;
+          result.userData.collision = this.collision;
+          return result;
+     }
+
      public collision: boolean = true;
      public obb: OBB = new OBB();
 
@@ -1418,7 +1442,7 @@ abstract class ICSObject extends CustomObject3D {
 }
 
 class CSCubeObject extends ICSObject {
-     static override type: string = 'CubeShotCube';
+     static override type: string = manifest.id + ":Cube";
      static override icon: [string, string] = ['uil uil-cube', '#4CAF50'];
 
      override icon: [string, string] = [`${ORIGIN}/textures/wall_0.png`, '#4CAF50'];
@@ -1650,7 +1674,8 @@ class CSCubeObject extends ICSObject {
 }
 
 class CSPlaneObject extends ICSObject {
-     static override type: string = 'CubeShotPlane';
+     bakedVisual(): Object3D { if (!this.mesh) throw Error("Create plane geometry before baking"); return this.mesh.clone(); }
+     static override type: string = manifest.id + ":Plane";
      static override icon: [string, string] = ['uil uil-square', '#2196F3'];
 
      override icon = CSPlaneObject.icon;
@@ -2006,7 +2031,8 @@ const LADDER_SCALE = 0.5;
 const STEP_HEIGHT = 6;
 
 class CSLadderObject extends ICSObject {
-     static override type: string = 'CubeShotLadder';
+     bakedVisual(): Object3D { if (!this.group) throw Error("Create ladder geometry before baking"); return this.group.clone(); }
+     static override type: string = manifest.id + ":Ladder";
      static override icon: [string, string] = ['uil uil-apps', '#FFC107'];
 
      override icon = CSLadderObject.icon;
@@ -2236,7 +2262,7 @@ class CSLadderObject extends ICSObject {
 
 // Instance the spawn point helpers too i guess... later i'm tired
 class CSSpawnPointObject extends ICSObject {
-     static override type = 'CubeShotSpawnPoint';
+     static override type: string = manifest.id + ":SpawnPoint";
      static override icon: [string, string] = ['uil uil-user-location', '#00BCD4'];
      override icon = CSSpawnPointObject.icon;
      override type = CSSpawnPointObject.type;
@@ -2296,7 +2322,7 @@ class CSSpawnPointObject extends ICSObject {
 
 class CSDeathZoneObject extends ICSObject {
 
-     static override type = 'CubeShotDeathZone';
+     static override type: string = manifest.id + ":DeathZone";
      static override icon: [string, string] = ['uil uil-exclamation-triangle', '#F44336'];
      override icon = CSDeathZoneObject.icon;
      override type = CSDeathZoneObject.type;
@@ -2606,7 +2632,7 @@ class MeshInstanceManager {
 const meshManager = new MeshInstanceManager();
 
 class CSMeshObject extends ICSObject {
-     static override type: string = 'CubeShotMesh';
+     static override type: string = manifest.id + ":Prefab";
      static override icon: [string, string] = ['uil uil-cube', '#607D8B'];
 
      override icon = CSMeshObject.icon;
@@ -3523,7 +3549,7 @@ function createObjectFromMapData(data: MapObject, store: SceneDocument): CSObjec
 
      ctx.objects.add(object);
 
-     requestAnimationFrame(() => object.updateBound());
+     ctx.workbench.frame(() => object.updateBound());
 
      repo.add(object)
 
@@ -4137,7 +4163,7 @@ Init: {
      ctx.workbench.menu({ path: 'View/Sandbox/Request State', callback: requestSandboxState });
      ctx.workbench.menu({ path: 'View/Sandbox/Ping', callback: pingSandbox });
 
-     await ctx.objects.initialize('New Project', 'A Cubeshot map');
+     ctx.workbench.menu({ path: 'File/New Cubeshot map', callback: () => ctx.objects.initialize('New Project', 'A Cubeshot map') });
 
      // api.disableWindow('terminal', 'moduleExplorer');
      // api.lockInspectorGroup('environment', 'scene', 'camera', 'game', 'constraints', 'lightmap');
@@ -4295,7 +4321,7 @@ ctx.objects.onCommand( ({ command, action }) => {
      if (!["ArrayCommand", "AddObjectCommand", "RemoveObjectCommand"].includes(command.type)) return;
      if (action === "execute" && !("list" in command) && command.userData?.import) return;
      processCommand(command, action === "undo" ? "revert" : "apply", action === "execute");
-     if (action === "execute") requestAnimationFrame(initializeEnvironment);
+     if (action === "execute") ctx.workbench.frame(initializeEnvironment);
 });
 
 }
