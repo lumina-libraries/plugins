@@ -3,7 +3,7 @@ import { MaterialLoader, MeshStandardMaterial, TextureLoader } from "three";
 
 export const manifest: Manifest = { id: "prototype-textures", version: "1.0.0", kind: "trusted", contributes: {}, activationEvents: ["onStartup"] };
 
-const BASE_URL = `https://cdn.jsdelivr.net/gh/lumina-libraries/plugins/prototype-textures`;
+const BASE_URL = `/plugins/prototype-textures`;
 
 const FOLDER_ID = 'prefab-materials';
 
@@ -43,7 +43,6 @@ const TEXTURES = GROUPS.map(group => {
 
 }).flat();
 
-const ALREADY_CREATED_MESSAGE = `The prototype materials have already been created. are you sure you want to create them again? This may result in duplicate materials in the store, which could cause confusion when trying to select the correct one for your prefabs. If you want to proceed with creating them again, please confirm your action.`
 
 const LOADING_MESSAGE = `
 <div align="center">
@@ -55,21 +54,37 @@ const LOADING_MESSAGE = `
 export function activate(ctx: TrustedEditorContext): void {
   const loader = new TextureLoader();
   ctx.library.folder(FOLDER_ID, "Prefab Materials", 2);
-  let created = false;
+  let importing = false;
   const action = ctx.library.action(FOLDER_ID, "Import Prototype Materials", BASE_URL + "/assets/button.png", async () => {
+    if (importing) return;
+    importing = true;
     const dialog = ctx.dialogs.markdown("Prototype textures", LOADING_MESSAGE);
+    let failure: string | undefined;
     try {
-      if (created) await ctx.dialogs.markdown("Prototype textures", ALREADY_CREATED_MESSAGE).closed;
-      const imported = await Promise.all(TEXTURES.map(async ({ name, src }) => {
-        const texture = await loader.loadAsync(src);
+      const results = await Promise.allSettled(TEXTURES.map(async ({ name, src }) => {
+        const texture = await loader.loadAsync(src).catch(() => { throw Error("Could not load " + src); });
         const material = MaterialLoader.createMaterialFromType("TriplanarMaterial") as MeshStandardMaterial;
         material.map = texture;
         material.name = texture.name = name;
         return {material,texture};
       }));
-      for (const {material,texture} of imported) ctx.library.addMaterial(FOLDER_ID,material,texture);
-      created = true;
+      const failed = results.find(result => result.status === "rejected");
+      if (failed) {
+        for (const result of results) if (result.status === "fulfilled") {
+          result.value.material.dispose();
+          result.value.texture.dispose();
+        }
+        failure = String(failed.reason) + ". Check that the editor's texture files are available, then retry Import Prototype Materials.";
+        return;
+      }
+      for (const result of results) if (result.status === "fulfilled") {
+        ctx.library.addMaterial(FOLDER_ID, result.value.material, result.value.texture);
+      }
       action.dispose();
-    } finally { dialog.close(); }
+    } finally {
+      importing = false;
+      dialog.close();
+      if (failure) ctx.dialogs.markdown("Prototype texture import failed", failure);
+    }
   });
 }
